@@ -493,6 +493,8 @@ export class FortisClient {
     transaction?: TransactionResponse['data'];
     message?: string;
     reasonCode?: string;
+    /** HTTP status when Fortis refused the request (e.g. 412 validation); no transaction was created. */
+    httpStatus?: number;
   }> {
     try {
       const response = await this.client.post<TransactionResponse>(
@@ -534,10 +536,15 @@ export class FortisClient {
         reasonCode: txData.reason_code_id?.toString(),
       };
     } catch (error) {
-      console.error('[Fortis CC Sale] Error:', error);
+      const httpStatus = axios.isAxiosError(error) ? error.response?.status : undefined;
+      const message = this.formatError(error);
+      // Status and message only: the raw axios error carries the request
+      // headers, user-api-key included.
+      console.error('[Fortis CC Sale] Error:', { httpStatus: httpStatus ?? null, message });
       return {
         status: false,
-        message: this.formatError(error),
+        message,
+        httpStatus,
       };
     }
   }

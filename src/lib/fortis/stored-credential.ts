@@ -33,10 +33,39 @@
 // Cards only. The ACH debit request has no initiation_type, and ACH renewals
 // were not the ones being declined.
 
+import type { FortisClient } from '@/lib/fortis/client';
 import type { CreditCardSaleData } from '@/types/fortis';
 
-/** Spread into every card charge the subscription renewal cron makes, retries included. */
+/** Added to every card charge the subscription renewal cron makes, retries included. */
 export const SUBSCRIPTION_RENEWAL_CARD_FLAGS = {
   recurring_flag: 'yes',
   initiation_type: 'M103',
 } as const satisfies Pick<CreditCardSaleData, 'recurring_flag' | 'initiation_type'>;
+
+type SaleResult = Awaited<ReturnType<FortisClient['processCreditCardSale']>>;
+
+/**
+ * Charge one card renewal with the recurring flags.
+ *
+ * Safety net while the flags are new: Fortis answers a request it refuses to
+ * process with HTTP 412 "Precondition Failed" (its documented validation
+ * error, e.g. detail "\"fieldName\" is required") and creates no transaction.
+ * If the flagged request gets that answer, the same renewal is sent once more
+ * exactly as before this change, so a location that refused the flags is no
+ * worse off than yesterday. A decline comes back as a processed transaction
+ * (this client reads declines from the 2xx body), so it is never resent and a
+ * declined card is not tried twice in one night.
+ */
+export async function chargeSubscriptionRenewalCard(
+  client: Pick<FortisClient, 'processCreditCardSale'>,
+  sale: CreditCardSaleData,
+): Promise<SaleResult> {
+  const flagged = await client.processCreditCardSale({ ...sale, ...SUBSCRIPTION_RENEWAL_CARD_FLAGS });
+  if (flagged.status || flagged.transaction || flagged.httpStatus !== 412) return flagged;
+
+  console.warn(
+    '[Fortis CC Sale] Fortis refused the renewal with recurring flags (HTTP 412); resending without them:',
+    flagged.message,
+  );
+  return client.processCreditCardSale(sale);
+}

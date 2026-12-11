@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { createFortisClient } from '@/lib/fortis/client';
-import { SUBSCRIPTION_RENEWAL_CARD_FLAGS } from '@/lib/fortis/stored-credential';
+import { chargeSubscriptionRenewalCard } from '@/lib/fortis/stored-credential';
 import { dollarsToCents, calculateFee } from '@/lib/utils';
 import {
   sendSubscriptionRecurringPaymentReceipt,
@@ -218,12 +218,11 @@ async function processSubscriptions(request: Request) {
         // through this same loop) go out flagged as merchant-initiated
         // subscription charges — see lib/fortis/stored-credential.ts.
         const result = subscription.source === 'CC'
-          ? await fortisClient.processCreditCardSale({
+          ? await chargeSubscriptionRenewalCard(fortisClient, {
               transaction_amount: amountInCents,
               token_id: source.fortisWalletId,
               transaction_c1: transactionC1,
               transaction_c2: transaction.id.toString(),
-              ...SUBSCRIPTION_RENEWAL_CARD_FLAGS,
             })
           : await fortisClient.processACHDebit({
               transaction_amount: amountInCents,

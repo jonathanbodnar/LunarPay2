@@ -2,7 +2,9 @@
  * The renewal cron (src/app/api/cron/process-subscriptions) must send every
  * card renewal — and every retry of a failed one — to Fortis flagged as a
  * merchant-initiated subscription charge: recurring_flag "yes",
- * initiation_type "M103". ACH renewals are sent exactly as before.
+ * initiation_type "M103". If Fortis refuses the flagged request with HTTP 412
+ * (validation, no transaction), the renewal is resent once without them.
+ * ACH renewals are sent exactly as before.
  *
  * Runs the real route against an in-memory prisma and a recording Fortis
  * client. Needs module mocks (Node >= 22.3); skips otherwise.
@@ -32,10 +34,22 @@ type Sub = {
   isFeeCovered: boolean;
 };
 
+type Answer = { status: boolean; transaction?: Record<string, unknown>; message?: string; reasonCode?: string; httpStatus?: number };
+
+const APPROVED: Answer = { status: true, transaction: { id: 'f-1', status_code: 101, reason_code_id: 1000 } };
+const DECLINED: Answer = {
+  status: false,
+  transaction: { id: 'f-2', status_code: 301, reason_code_id: 1500 },
+  message: 'Payment declined: DECLINED',
+  reasonCode: '1500',
+};
+const REFUSED_412: Answer = { status: false, message: '"initiation_type" is not allowed', httpStatus: 412 };
+
 const world = {
   subs: [] as Sub[],
   sent: [] as Array<{ fn: 'cc' | 'ach'; body: Record<string, unknown> }>,
-  approve: true,
+  /** Fortis answers in call order; the last one repeats. */
+  answers: [APPROVED] as Answer[],
 };
 
 function sub(overrides: Partial<Sub>): Sub {
@@ -105,10 +119,7 @@ test('subscription renewals carry the recurring / merchant-initiated flags', { s
       },
     },
   });
-  const answer = () =>
-    world.approve
-      ? { status: true, transaction: { id: 'f-1', status_code: 101, reason_code_id: 1000 } }
-      : { status: false, message: 'Payment declined: DECLINED', reasonCode: '1500' };
+  const answer = () => world.answers[Math.min(world.sent.length - 1, world.answers.length - 1)];
   mock.module('@/lib/fortis/client', {
     namedExports: {
       createFortisClient: () => ({
@@ -132,7 +143,7 @@ test('subscription renewals carry the recurring / merchant-initiated flags', { s
 
   await t.test('a card renewal is sent as recurring_flag "yes", initiation_type "M103"', async () => {
     world.subs = [sub({ id: 1 })];
-    world.approve = true;
+    world.answers = [APPROVED];
     const { status, body } = await runCron(route);
     assert.equal(status, 200);
     assert.equal(body.results.successful, 1);
@@ -158,7 +169,7 @@ test('subscription renewals carry the recurring / merchant-initiated flags', { s
 
   await t.test('a retry of a failed card renewal carries the same flags, and so does a decline', async () => {
     world.subs = [sub({ id: 2, consecutiveFailures: 2 })];
-    world.approve = false;
+    world.answers = [DECLINED];
     const { body } = await runCron(route);
     assert.equal(body.results.failed, 1);
     assert.equal(world.sent.length, 1);
@@ -167,9 +178,48 @@ test('subscription renewals carry the recurring / merchant-initiated flags', { s
     assert.equal(world.sent[0].body.initiation_type, 'M103');
   });
 
+  await t.test('Fortis refusing the flags (HTTP 412, no transaction) resends the renewal once, exactly as before', async () => {
+    world.subs = [sub({ id: 4 })];
+    world.answers = [REFUSED_412, APPROVED];
+    const { body } = await runCron(route);
+    assert.equal(body.results.successful, 1);
+    assert.equal(world.sent.length, 2);
+    assert.equal(world.sent[0].body.initiation_type, 'M103');
+    assert.deepEqual(Object.keys(world.sent[1].body).sort(), [
+      'token_id',
+      'transaction_amount',
+      'transaction_c1',
+      'transaction_c2',
+    ]);
+    // Same charge, same references — only the two flags are dropped.
+    const first = { ...world.sent[0].body };
+    delete first.recurring_flag;
+    delete first.initiation_type;
+    assert.deepEqual(world.sent[1].body, first);
+  });
+
+  await t.test('a second 412 is a failure, not a loop; other errors and declines are never resent', async () => {
+    world.subs = [sub({ id: 5 })];
+    world.answers = [REFUSED_412, REFUSED_412];
+    let { body } = await runCron(route);
+    assert.equal(body.results.failed, 1);
+    assert.equal(world.sent.length, 2);
+
+    world.subs = [sub({ id: 6 })];
+    world.answers = [{ status: false, message: 'timeout of 60000ms exceeded' }];
+    ({ body } = await runCron(route));
+    assert.equal(body.results.failed, 1);
+    assert.equal(world.sent.length, 1);
+
+    world.subs = [sub({ id: 7 })];
+    world.answers = [{ ...DECLINED, httpStatus: 412 }];
+    ({ body } = await runCron(route));
+    assert.equal(world.sent.length, 1);
+  });
+
   await t.test('an ACH renewal is sent exactly as before, with no card flags', async () => {
     world.subs = [sub({ id: 3, source: 'BNK' })];
-    world.approve = true;
+    world.answers = [APPROVED];
     await runCron(route);
     assert.equal(world.sent.length, 1);
     assert.equal(world.sent[0].fn, 'ach');
