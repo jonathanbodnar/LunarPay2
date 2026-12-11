@@ -507,6 +507,7 @@ export class FortisClient {
         status_code: txData.status_code,
         reason_code_id: txData.reason_code_id,
         transaction_amount: txData.transaction_amount,
+        recurring_flag: txData.recurring_flag ?? null,
       });
 
       // Check if transaction was approved
