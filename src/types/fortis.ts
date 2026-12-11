@@ -133,12 +133,29 @@ export interface TransactionIntentionResponse {
 }
 
 // Transaction Types
+/** Fortis `recurring_flag` (schema RecurringFlag): enum ["yes", "no", "installment"]. */
+export type FortisRecurringFlag = 'yes' | 'no' | 'installment';
+
+/**
+ * Fortis `initiation_type` (schema InitiationType). Fortis lists the values
+ * without meanings; they are the Mastercard AN 5524 cardholder-initiated (C…)
+ * and merchant-initiated (M…) transaction indicators, e.g. C103 = cardholder
+ * starts a subscription and stores the card, M103 = merchant charges a
+ * subscription instalment on the stored card. See lib/fortis/stored-credential.ts.
+ */
+export type FortisInitiationType =
+  | 'C101' | 'C102' | 'C103' | 'C104'
+  | 'M101' | 'M102' | 'M103' | 'M104'
+  | 'M205' | 'M206' | 'M207' | 'M208';
+
 export interface CreditCardSaleData {
   transaction_amount: number; // in cents
   token_id: string; // saved wallet/token ID
   location_id?: string; // merchant location ID
   transaction_c1?: string; // custom field 1
   transaction_c2?: string; // custom field 2
+  recurring_flag?: FortisRecurringFlag;
+  initiation_type?: FortisInitiationType;
 }
 
 export interface ACHDebitData {
@@ -160,6 +177,8 @@ export interface TransactionResponse {
     transaction_batch_id?: string;
     created_ts: number;
     reason_code?: string;
+    /** Echo of the recurring indicator Fortis recorded ("yes" | "no" | "installment"). */
+    recurring_flag?: string | null;
     // Token fields (returned when save_account: true)
     token_id?: string;
     account_vault_id?: string;
